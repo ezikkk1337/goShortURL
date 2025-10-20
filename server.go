@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -29,14 +32,22 @@ type LastURL struct {
 	LongURL   string `json:"long_url"`
 }
 
+type URLStats struct {
+	ShortCode string `json:"short_code"`
+	LongURL   string `json:"long_url"`
+	Clicks    int    `json:"clicks"`
+	CreatedAt string `json:"created_at"`
+}
+
 func main() {
 	rand.Seed(time.Now().UnixNano())
 
 	initDB()
 
 	http.HandleFunc("/shorten", handleShorten)
-	http.HandleFunc("/", handleRedirect)
+	http.HandleFunc("/stats/", handleURLStats)
 	http.HandleFunc("/stats", handleStats)
+	http.HandleFunc("/", handleRedirect)
 
 	fmt.Println("Сервер запущен на http://localhost:8080")
 	http.ListenAndServe(":8080", nil)
@@ -52,6 +63,11 @@ func handleShorten(w http.ResponseWriter, r *http.Request) {
 	err := json.NewDecoder(r.Body).Decode(&req)
 	if err != nil {
 		http.Error(w, "Неверный JSON", http.StatusBadRequest)
+		return
+	}
+
+	if !isValidURL(req.URL) {
+		http.Error(w, "Некорректный URL", http.StatusBadRequest)
 		return
 	}
 
@@ -85,7 +101,70 @@ func handleRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	err = incrementClicks(shortCode)
+	if err != nil {
+		log.Println("Ошибка увеличения счетчика кликов:", err)
+	}
+
 	http.Redirect(w, r, longURL, http.StatusFound)
+}
+
+func handleStats(w http.ResponseWriter, r *http.Request) {
+	count, err := getTotalURLCount()
+	if err != nil {
+		http.Error(w, "Ошибка получения статистики", http.StatusInternalServerError)
+		return
+	}
+
+	response := StatsResponse{
+		TotalURLs: count,
+	}
+
+	shortCode, longURL, err := getLastURL()
+	if err == nil {
+		response.LastCreated = &LastURL{
+			ShortCode: shortCode,
+			LongURL:   longURL,
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
+}
+
+func handleURLStats(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Только GET запросы", http.StatusMethodNotAllowed)
+		return
+	}
+
+	path := r.URL.Path
+	if !strings.HasPrefix(path, "/stats/") {
+		http.Error(w, "Неверный формат URL", http.StatusBadRequest)
+		return
+	}
+
+	shortCode := strings.TrimPrefix(path, "/stats/")
+	if shortCode == "" {
+		http.Error(w, "Короткий код не указан", http.StatusBadRequest)
+		return
+	}
+
+	longURL, clicks, createdAt, err := getURLStats(shortCode)
+	if err != nil {
+		http.Error(w, "URL не найден", http.StatusNotFound)
+		return
+	}
+
+	response := URLStats{
+		ShortCode: shortCode,
+		LongURL:   longURL,
+		Clicks:    clicks,
+		CreatedAt: createdAt,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
 }
 
 func search(shortURL string) (string, error) {
@@ -122,25 +201,28 @@ func add(longURL string) (string, error) {
 	return "", errors.New("не удалось сгенерировать уникальный короткий код")
 }
 
-func handleStats(w http.ResponseWriter, r *http.Request) {
-	count, err := getTotalURLCount()
+func isValidURL(input string) bool {
+	u, err := url.ParseRequestURI(input)
 	if err != nil {
-		http.Error(w, "Ошибка получения статистики", http.StatusInternalServerError)
-		return
+		return false
 	}
 
-	response := StatsResponse{
-		TotalURLs: count,
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
 	}
 
-	shortCode, longURL, err := getLastURL()
-	if err == nil {
-		response.LastCreated = &LastURL{
-			ShortCode: shortCode,
-			LongURL:   longURL,
+	if u.Host == "" {
+		return false
+	}
+
+	host := strings.Split(u.Host, ":")[0]
+
+	hasLetter := false
+	for _, char := range host {
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') {
+			hasLetter = true
+			break
 		}
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(response)
+	return hasLetter
 }

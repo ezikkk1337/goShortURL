@@ -59,7 +59,7 @@ func addURLToDB(shortCode, longURL string) error {
 func shortCodeExists(shortCode string) bool {
 	query := `SELECT 1 FROM urls WHERE short_code = ? LIMIT 1`
 	var exists int
-	err := db.QueryRow(query).Scan(&exists)
+	err := db.QueryRow(query, shortCode).Scan(&exists)
 	return err == nil
 }
 
